@@ -123,7 +123,11 @@ public class ValidationBenchmarks {
             "Successor array number",
             "Validator time (ms)",
             "Validator memory",
-            "Validator output"
+            "Validator output",
+            "Cache hits",
+            "Cache misses",
+            "Cache evictions",
+            "Cache size after document"
         );
         // @formatter:on
     }
@@ -220,6 +224,11 @@ public class ValidationBenchmarks {
         final Word<JSONSymbol> word = WordConversion.fromJSONDocumentToJSONSymbolWord(document, false, new Random());
         assert word.length() != 0;
 
+        // B1: snapshot counters before this document's two automaton passes.
+        final long cacheHitsBefore = automaton.getSearchCacheHits();
+        final long cacheMissesBefore = automaton.getSearchCacheMisses();
+        final long cacheEvictionsBefore = automaton.getSearchCacheEvictions();
+
         // First, we measure the memory
         automaton.resetTimeAndNumber();
         LOGGER.info("Starting own validator for memory");
@@ -290,6 +299,12 @@ public class ValidationBenchmarks {
         } else {
             statistics.add(validatorOutput);
         }
+
+        // B1: record cache activity across both automaton passes for this document.
+        statistics.add(automaton.getSearchCacheHits() - cacheHitsBefore);
+        statistics.add(automaton.getSearchCacheMisses() - cacheMissesBefore);
+        statistics.add(automaton.getSearchCacheEvictions() - cacheEvictionsBefore);
+        statistics.add(automaton.getSearchCacheSize());
 
         validationCSVPrinter.printRecord(statistics);
         validationCSVPrinter.flush();

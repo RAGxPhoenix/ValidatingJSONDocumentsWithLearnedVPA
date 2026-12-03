@@ -22,6 +22,8 @@ package be.ac.umons.jsonvalidation.graph;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -98,6 +100,16 @@ public class KeyGraph<L> {
     private final ImmutableGraph<NodeInGraph<L>> graph;
     private final Map<JSONSymbol, List<NodeInGraph<L>>> keyToNodes = new HashMap<>();
     private final Map<JSONSymbol, Set<L>> keyToLocations = new HashMap<>();
+
+    // B1: bounded LRU cache for Key Graph path-search results.
+    private static final int SEARCH_CACHE_CAPACITY = 128;
+
+    private final Map<SearchCacheKey<L>, Set<L>> searchCache =
+            new LinkedHashMap<SearchCacheKey<L>, Set<L>>(16, 0.75f, true);
+
+    private long searchCacheHits;
+    private long searchCacheMisses;
+    private long searchCacheEvictions;
     private final List<NodeInGraph<L>> startingNodes = new LinkedList<>();
     private final boolean hasPathWithDuplicateKeys;
     private final Word<JSONSymbol> witnessInvalid;
@@ -457,14 +469,128 @@ public class KeyGraph<L> {
      * @return The set of locations from which the VPA can read the closing curly
      *         brace
      */
-    public Set<L> getLocationsWithReturnTransitionOnUnmarkedPathsWithAllKeysSeen(final Set<JSONSymbol> seenKeys,
-            final Collection<L> locationsBeforeCall, final Collection<NodeInGraph<L>> rejectedNodes) {
-        final Set<L> locationsReadingClosing = new LinkedHashSet<>();
-        for (final NodeInGraph<L> initial : startingNodes) {
-            depthFirstExploreForAcceptingNodes(initial, new LinkedHashSet<>(), locationsReadingClosing, seenKeys,
-                    locationsBeforeCall, rejectedNodes);
+    /**
+     * Immutable key describing one complete Key Graph search context.
+     */
+    private static final class SearchCacheKey<L> {
+
+        private final Set<JSONSymbol> seenKeys;
+        private final Set<L> locationsBeforeCall;
+        private final Set<NodeInGraph<L>> rejectedNodes;
+
+        SearchCacheKey(final Set<JSONSymbol> seenKeys,
+                final Collection<L> locationsBeforeCall,
+                final Collection<NodeInGraph<L>> rejectedNodes) {
+
+            this.seenKeys = Collections.unmodifiableSet(
+                    new LinkedHashSet<>(seenKeys));
+
+            this.locationsBeforeCall = Collections.unmodifiableSet(
+                    new LinkedHashSet<>(locationsBeforeCall));
+
+            this.rejectedNodes = Collections.unmodifiableSet(
+                    new LinkedHashSet<>(rejectedNodes));
         }
-        return locationsReadingClosing;
+
+        @Override
+        public boolean equals(final Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof SearchCacheKey<?>)) {
+                return false;
+            }
+
+            final SearchCacheKey<?> other = (SearchCacheKey<?>) obj;
+
+            return seenKeys.equals(other.seenKeys)
+                    && locationsBeforeCall.equals(other.locationsBeforeCall)
+                    && rejectedNodes.equals(other.rejectedNodes);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(seenKeys, locationsBeforeCall, rejectedNodes);
+        }
+    }
+
+    public synchronized Set<L> getLocationsWithReturnTransitionOnUnmarkedPathsWithAllKeysSeen(
+            final Set<JSONSymbol> seenKeys,
+            final Collection<L> locationsBeforeCall,
+            final Collection<NodeInGraph<L>> rejectedNodes) {
+
+        final SearchCacheKey<L> cacheKey =
+                new SearchCacheKey<>(seenKeys, locationsBeforeCall, rejectedNodes);
+
+        // Cache hit: reuse the previously computed result.
+        final Set<L> cachedResult = searchCache.get(cacheKey);
+
+        if (cachedResult != null) {
+            searchCacheHits++;
+
+            // Return a fresh mutable set, preserving the original method's contract.
+            return new LinkedHashSet<>(cachedResult);
+        }
+
+        // Cache miss: execute the original DFS algorithm.
+        searchCacheMisses++;
+
+        final Set<L> locationsReadingClosing = new LinkedHashSet<>();
+
+        for (final NodeInGraph<L> initial : startingNodes) {
+            depthFirstExploreForAcceptingNodes(
+                    initial,
+                    new LinkedHashSet<>(),
+                    locationsReadingClosing,
+                    seenKeys,
+                    locationsBeforeCall,
+                    rejectedNodes);
+        }
+
+        // Store an immutable snapshot of the result.
+        final Set<L> immutableResult = Collections.unmodifiableSet(
+                new LinkedHashSet<>(locationsReadingClosing));
+
+        // Evict the least recently used entry when the cache is full.
+        if (searchCache.size() >= SEARCH_CACHE_CAPACITY) {
+            final Iterator<SearchCacheKey<L>> iterator =
+                    searchCache.keySet().iterator();
+
+            if (iterator.hasNext()) {
+                iterator.next();
+                iterator.remove();
+                searchCacheEvictions++;
+            }
+        }
+
+        searchCache.put(cacheKey, immutableResult);
+
+        return new LinkedHashSet<>(locationsReadingClosing);
+    }
+
+    public synchronized long getSearchCacheHits() {
+        return searchCacheHits;
+    }
+
+    public synchronized long getSearchCacheMisses() {
+        return searchCacheMisses;
+    }
+
+    public synchronized long getSearchCacheEvictions() {
+        return searchCacheEvictions;
+    }
+
+    public synchronized int getSearchCacheSize() {
+        return searchCache.size();
+    }
+
+    /**
+     * Resets statistics without clearing cached search results.
+     */
+    public synchronized void resetSearchCacheStatistics() {
+        searchCacheHits = 0;
+        searchCacheMisses = 0;
+        searchCacheEvictions = 0;
     }
 
     private void depthFirstExploreForAcceptingNodes(final NodeInGraph<L> current,
