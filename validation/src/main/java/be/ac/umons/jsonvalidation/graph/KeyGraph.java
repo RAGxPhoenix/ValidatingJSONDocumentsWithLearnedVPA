@@ -472,16 +472,26 @@ public class KeyGraph<L> {
     /**
      * Immutable key describing one complete Key Graph search context.
      */
-    private static final class SearchCacheKey<L> {
+    /**
+ * Immutable key describing one complete Key Graph search context.
+ *
+ * Temporary lookup keys reference the input sets directly.
+ * Keys stored in the cache contain defensive immutable snapshots.
+ */
+private static final class SearchCacheKey<L> {
 
-        private final Set<JSONSymbol> seenKeys;
-        private final Set<L> locationsBeforeCall;
-        private final Set<NodeInGraph<L>> rejectedNodes;
+    private final Set<JSONSymbol> seenKeys;
+    private final Set<L> locationsBeforeCall;
+    private final Set<NodeInGraph<L>> rejectedNodes;
+    private final int hashCode;
 
-        SearchCacheKey(final Set<JSONSymbol> seenKeys,
-                final Collection<L> locationsBeforeCall,
-                final Collection<NodeInGraph<L>> rejectedNodes) {
+    SearchCacheKey(
+            final Set<JSONSymbol> seenKeys,
+            final Collection<L> locationsBeforeCall,
+            final Collection<NodeInGraph<L>> rejectedNodes,
+            final boolean makeSnapshot) {
 
+        if (makeSnapshot) {
             this.seenKeys = Collections.unmodifiableSet(
                     new LinkedHashSet<>(seenKeys));
 
@@ -490,83 +500,111 @@ public class KeyGraph<L> {
 
             this.rejectedNodes = Collections.unmodifiableSet(
                     new LinkedHashSet<>(rejectedNodes));
+        } else {
+            this.seenKeys = seenKeys;
+            this.locationsBeforeCall = asSetView(locationsBeforeCall);
+            this.rejectedNodes = asSetView(rejectedNodes);
         }
 
-        @Override
-        public boolean equals(final Object obj) {
-            if (this == obj) {
-                return true;
-            }
-            if (!(obj instanceof SearchCacheKey<?>)) {
-                return false;
-            }
+        int result = 1;
+        result = 31 * result + this.seenKeys.hashCode();
+        result = 31 * result + this.locationsBeforeCall.hashCode();
+        result = 31 * result + this.rejectedNodes.hashCode();
 
-            final SearchCacheKey<?> other = (SearchCacheKey<?>) obj;
-
-            return seenKeys.equals(other.seenKeys)
-                    && locationsBeforeCall.equals(other.locationsBeforeCall)
-                    && rejectedNodes.equals(other.rejectedNodes);
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(seenKeys, locationsBeforeCall, rejectedNodes);
-        }
+        this.hashCode = result;
     }
+
+    @SuppressWarnings("unchecked")
+    private static <E> Set<E> asSetView(final Collection<E> values) {
+        if (values instanceof Set<?>) {
+            return (Set<E>) values;
+        }
+        return new LinkedHashSet<>(values);
+    }
+
+    @Override
+    public boolean equals(final Object obj) {
+        if (this == obj) {
+            return true;
+        }
+
+        if (!(obj instanceof SearchCacheKey<?>)) {
+            return false;
+        }
+
+        final SearchCacheKey<?> other = (SearchCacheKey<?>) obj;
+
+        return seenKeys.equals(other.seenKeys)
+                && locationsBeforeCall.equals(other.locationsBeforeCall)
+                && rejectedNodes.equals(other.rejectedNodes);
+    }
+
+    @Override
+    public int hashCode() {
+        return hashCode;
+    }
+}
 
     public synchronized Set<L> getLocationsWithReturnTransitionOnUnmarkedPathsWithAllKeysSeen(
-            final Set<JSONSymbol> seenKeys,
-            final Collection<L> locationsBeforeCall,
-            final Collection<NodeInGraph<L>> rejectedNodes) {
+        final Set<JSONSymbol> seenKeys,
+        final Collection<L> locationsBeforeCall,
+        final Collection<NodeInGraph<L>> rejectedNodes) {
 
-        final SearchCacheKey<L> cacheKey =
-                new SearchCacheKey<>(seenKeys, locationsBeforeCall, rejectedNodes);
+    // Temporary lookup key: references the input sets without copying them.
+    final SearchCacheKey<L> lookupKey =
+            new SearchCacheKey<>(
+                    seenKeys, locationsBeforeCall, rejectedNodes, false);
 
-        // Cache hit: reuse the previously computed result.
-        final Set<L> cachedResult = searchCache.get(cacheKey);
+    // Cache hit: reuse the previously computed result.
+    final Set<L> cachedResult = searchCache.get(lookupKey);
 
-        if (cachedResult != null) {
-            searchCacheHits++;
+    if (cachedResult != null) {
+        searchCacheHits++;
 
-            // Return a fresh mutable set, preserving the original method's contract.
-            return new LinkedHashSet<>(cachedResult);
-        }
-
-        // Cache miss: execute the original DFS algorithm.
-        searchCacheMisses++;
-
-        final Set<L> locationsReadingClosing = new LinkedHashSet<>();
-
-        for (final NodeInGraph<L> initial : startingNodes) {
-            depthFirstExploreForAcceptingNodes(
-                    initial,
-                    new LinkedHashSet<>(),
-                    locationsReadingClosing,
-                    seenKeys,
-                    locationsBeforeCall,
-                    rejectedNodes);
-        }
-
-        // Store an immutable snapshot of the result.
-        final Set<L> immutableResult = Collections.unmodifiableSet(
-                new LinkedHashSet<>(locationsReadingClosing));
-
-        // Evict the least recently used entry when the cache is full.
-        if (searchCache.size() >= SEARCH_CACHE_CAPACITY) {
-            final Iterator<SearchCacheKey<L>> iterator =
-                    searchCache.keySet().iterator();
-
-            if (iterator.hasNext()) {
-                iterator.next();
-                iterator.remove();
-                searchCacheEvictions++;
-            }
-        }
-
-        searchCache.put(cacheKey, immutableResult);
-
-        return new LinkedHashSet<>(locationsReadingClosing);
+        // Preserve the original method's mutable-return behaviour.
+        return new LinkedHashSet<>(cachedResult);
     }
+
+    // Cache miss: execute the original DFS algorithm.
+    searchCacheMisses++;
+
+    final Set<L> locationsReadingClosing = new LinkedHashSet<>();
+
+    for (final NodeInGraph<L> initial : startingNodes) {
+        depthFirstExploreForAcceptingNodes(
+                initial,
+                new LinkedHashSet<>(),
+                locationsReadingClosing,
+                seenKeys,
+                locationsBeforeCall,
+                rejectedNodes);
+    }
+
+    // Store an immutable snapshot of the result.
+    final Set<L> immutableResult = Collections.unmodifiableSet(
+            new LinkedHashSet<>(locationsReadingClosing));
+
+    // Evict the least recently used entry when the cache is full.
+    if (searchCache.size() >= SEARCH_CACHE_CAPACITY) {
+        final Iterator<SearchCacheKey<L>> iterator =
+                searchCache.keySet().iterator();
+
+        if (iterator.hasNext()) {
+            iterator.next();
+            iterator.remove();
+            searchCacheEvictions++;
+        }
+    }
+
+    // Create a defensive snapshot only when storing a new cache entry.
+    final SearchCacheKey<L> storedKey =
+            new SearchCacheKey<>(
+                    seenKeys, locationsBeforeCall, rejectedNodes, true);
+
+    searchCache.put(storedKey, immutableResult);
+
+    return new LinkedHashSet<>(locationsReadingClosing);
+}
 
     public synchronized long getSearchCacheHits() {
         return searchCacheHits;
