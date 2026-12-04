@@ -780,6 +780,82 @@ public class TestValidationByAutomaton {
     }
 
     @Test
+    public void testArrayCardinalityConstraints() {
+        DefaultOneSEVPA<JSONSymbol> automaton = Automata.constructAutomatonWithArrays();
+
+        WordBuilder<JSONSymbol> builder = new WordBuilder<>();
+        builder.add(JSONSymbol.openingCurlyBraceSymbol);
+        builder.add(JSONSymbol.toSymbol("k1"));
+        builder.add(JSONSymbol.openingBracketSymbol);
+        builder.add(JSONSymbol.integerSymbol);
+        builder.add(JSONSymbol.commaSymbol);
+        builder.add(JSONSymbol.openingCurlyBraceSymbol);
+        builder.add(JSONSymbol.toSymbol("k2"));
+        builder.add(JSONSymbol.stringSymbol);
+        builder.add(JSONSymbol.closingCurlyBraceSymbol);
+        builder.add(JSONSymbol.commaSymbol);
+        builder.add(JSONSymbol.openingBracketSymbol);
+        builder.add(JSONSymbol.trueSymbol);
+        builder.add(JSONSymbol.closingBracketSymbol);
+        builder.add(JSONSymbol.commaSymbol);
+        builder.add(JSONSymbol.trueSymbol);
+        builder.add(JSONSymbol.closingBracketSymbol);
+        builder.add(JSONSymbol.commaSymbol);
+        builder.add(JSONSymbol.toSymbol("k2"));
+        builder.add(JSONSymbol.stringSymbol);
+        builder.add(JSONSymbol.closingCurlyBraceSymbol);
+
+        Word<JSONSymbol> document = builder.toWord();
+
+        Assert.assertTrue(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(1, 4)).accepts(document));
+
+        // The outer array has four direct elements.
+        Assert.assertFalse(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(0, 3)).accepts(document));
+
+        // The nested array has only one direct element.
+        Assert.assertFalse(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(2, 4)).accepts(document));
+
+        // B4: constraints can target different nested arrays independently.
+        java.util.Map<String, ArrayValidationConstraints.Bounds> pathBounds =
+                new java.util.LinkedHashMap<>();
+        pathBounds.put("/k1", new ArrayValidationConstraints.Bounds(4, 4));
+        pathBounds.put("/k1/2", new ArrayValidationConstraints.Bounds(1, 1));
+
+        Assert.assertTrue(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(pathBounds)).accepts(document));
+
+        // Reject because only the outer array violates its path-specific maximum.
+        pathBounds.put("/k1", new ArrayValidationConstraints.Bounds(1, 3));
+        Assert.assertFalse(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(pathBounds)).accepts(document));
+
+        // Restore the outer bound; now reject because the nested array is too short.
+        pathBounds.put("/k1", new ArrayValidationConstraints.Bounds(4, 4));
+        pathBounds.put("/k1/2", new ArrayValidationConstraints.Bounds(2, 4));
+        Assert.assertFalse(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(pathBounds)).accepts(document));
+
+        // B4: wildcard matches one array-index path segment.
+        pathBounds.clear();
+        pathBounds.put("/k1/*", new ArrayValidationConstraints.Bounds(1, 1));
+        Assert.assertTrue(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(pathBounds)).accepts(document));
+
+        // Reject because the nested array has one item, below the wildcard minimum.
+        pathBounds.put("/k1/*", new ArrayValidationConstraints.Bounds(2, 4));
+        Assert.assertFalse(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(pathBounds)).accepts(document));
+
+        // An exact path must override a matching wildcard.
+        pathBounds.put("/k1/2", new ArrayValidationConstraints.Bounds(1, 1));
+        Assert.assertTrue(new ValidationByAutomaton<>(
+                automaton, new ArrayValidationConstraints(pathBounds)).accepts(document));
+    }
+
+    @Test
     public void testEmptyObject() {
         DefaultOneSEVPA<JSONSymbol> automaton = Automata.constructAutomatonAcceptingEmptyObject();
         ValidationByAutomaton<Location> validationByAutomaton = new ValidationByAutomaton<>(automaton);

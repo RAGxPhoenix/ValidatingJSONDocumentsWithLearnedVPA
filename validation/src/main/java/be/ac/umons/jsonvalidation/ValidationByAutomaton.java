@@ -71,17 +71,31 @@ public class ValidationByAutomaton<L> {
     private long totalTimeSuccessorArray = 0;
     private long numberSuccessorArray = 0;
 
+    // B4: optional cardinality bounds applied to arrays.
+    private final ArrayValidationConstraints arrayConstraints;
+
     public ValidationByAutomaton(final OneSEVPA<L, JSONSymbol> automaton) {
-        this(automaton, KeyGraph.graphFor(automaton, false));
+        this(automaton, KeyGraph.graphFor(automaton, false), null);
+    }
+
+    public ValidationByAutomaton(final OneSEVPA<L, JSONSymbol> automaton,
+            final ArrayValidationConstraints arrayConstraints) {
+        this(automaton, KeyGraph.graphFor(automaton, false), arrayConstraints);
     }
 
     public ValidationByAutomaton(final OneSEVPA<L, JSONSymbol> automaton, KeyGraph<L> graph) {
+        this(automaton, graph, null);
+    }
+
+    public ValidationByAutomaton(final OneSEVPA<L, JSONSymbol> automaton, KeyGraph<L> graph,
+            final ArrayValidationConstraints arrayConstraints) {
         if (!graph.isValid()) {
             throw new RuntimeException("The key graph is cyclic");
         }
         this.graph = graph;
         this.automaton = automaton;
         this.alphabet = automaton.getInputAlphabet();
+        this.arrayConstraints = arrayConstraints;
     }
 
     public ValidationState<L> getInitialState() {
@@ -186,6 +200,16 @@ public class ValidationByAutomaton<L> {
             return null;
         }
 
+        if (arrayConstraints != null && state.getStack() != null
+                && state.getStack().isArrayFrame()
+                && !currentSymbol.equals(JSONSymbol.commaSymbol)
+                && !currentSymbol.equals(JSONSymbol.closingBracketSymbol)
+                && !currentSymbol.equals(JSONSymbol.closingCurlyBraceSymbol)) {
+            if (!state.getStack().startArrayElement()) {
+                return null;
+            }
+        }
+
         switch (alphabet.getSymbolType(currentSymbol)) {
             case CALL:
                 return getCallSuccessor(state, currentSymbol, nextSymbol);
@@ -200,6 +224,11 @@ public class ValidationByAutomaton<L> {
 
     private ValidationState<L> getInternalSuccessor(ValidationState<L> state, JSONSymbol currentIntSymbol,
             JSONSymbol nextSymbol) {
+        if (currentIntSymbol.equals(JSONSymbol.commaSymbol)
+                && state.getStack() != null && state.getStack().isArrayFrame()) {
+            state.getStack().markArrayComma();
+        }
+
         if (currentIntSymbol.equals(JSONSymbol.commaSymbol)
                 && state.getStack().peekCallSymbol().equals(JSONSymbol.openingCurlyBraceSymbol)) {
             return getCommaInObjectSuccessor(state, nextSymbol);
@@ -242,8 +271,17 @@ public class ValidationByAutomaton<L> {
             JSONSymbol nextSymbol) {
         final Set<PairSourceToReached<L>> sourceToReachedLocations = state.getSourceToReachedLocations();
         final ValidationStackContents<L> currentStack = state.getStack();
+        final ArrayValidationConstraints frameConstraints =
+                currentCallSymbol.equals(JSONSymbol.openingBracketSymbol)
+                        ? arrayConstraints : null;
+
+        // The parent frame identifies the path of the value being opened.
+        final String childPath = currentStack == null
+                ? "" : currentStack.getPathForNextValue();
+
         final ValidationStackContents<L> newStack = ValidationStackContents
-                .push(sourceToReachedLocations, currentCallSymbol, currentStack);
+                .push(sourceToReachedLocations, currentCallSymbol, currentStack,
+                        frameConstraints, childPath);
 
         final Set<PairSourceToReached<L>> successorSourceToReachedLocations;
         if (currentCallSymbol.equals(JSONSymbol.openingCurlyBraceSymbol)
@@ -267,6 +305,12 @@ public class ValidationByAutomaton<L> {
     private ValidationState<L> getReturnSuccessor(ValidationState<L> state, JSONSymbol retSymbol) {
         final ValidationStackContents<L> currentStack = state.getStack();
         if (currentStack == null) {
+            return null;
+        }
+
+        if (retSymbol.equals(JSONSymbol.closingBracketSymbol)
+                && currentStack.isArrayFrame()
+                && !currentStack.satisfiesMinItems()) {
             return null;
         }
 
