@@ -129,6 +129,23 @@ public class ValidationByAutomaton<L> {
         return totalTimePathsKeyGraph;
     }
 
+    // B1: expose memoization statistics from the Key Graph.
+    public long getSearchCacheHits() {
+        return graph.getSearchCacheHits();
+    }
+
+    public long getSearchCacheMisses() {
+        return graph.getSearchCacheMisses();
+    }
+
+    public long getSearchCacheEvictions() {
+        return graph.getSearchCacheEvictions();
+    }
+
+    public int getSearchCacheSize() {
+        return graph.getSearchCacheSize();
+    }
+
     public long getMaximalTimeSuccessorObject() {
         return maxTimeSuccessorObject;
     }

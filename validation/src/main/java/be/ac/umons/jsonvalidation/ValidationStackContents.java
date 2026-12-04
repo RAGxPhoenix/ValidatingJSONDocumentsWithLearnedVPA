@@ -47,7 +47,8 @@ class ValidationStackContents<L> {
     private @Nullable final ValidationStackContents<L> rest;
 
     // B4: independent runtime state for each array frame.
-    private final ArrayValidationConstraints arrayConstraints;
+    // Resolve cardinality bounds once when an array frame is created.
+    private final ArrayValidationConstraints.Bounds arrayBounds;
     private final String path;
     private int arrayItemsSeen = 0;
     private boolean expectingArrayElement;
@@ -58,8 +59,11 @@ class ValidationStackContents<L> {
         this.sourceToReachedLocationsBeforeCall = sourceToReachedLocations;
         this.callSymbol = symbol;
         this.rest = rest;
-        this.arrayConstraints = arrayConstraints;
         this.path = path;
+        this.arrayBounds =
+                symbol.equals(JSONSymbol.openingBracketSymbol)
+                        && arrayConstraints != null
+                        ? arrayConstraints.forPath(path) : null;
         this.expectingArrayElement = symbol.equals(JSONSymbol.openingBracketSymbol);
     }
 
@@ -120,9 +124,8 @@ class ValidationStackContents<L> {
         arrayItemsSeen++;
         expectingArrayElement = false;
 
-        final ArrayValidationConstraints.Bounds bounds =
-                arrayConstraints == null ? null : arrayConstraints.forPath(path);
-        return bounds == null || arrayItemsSeen <= bounds.getMaxItems();
+        return arrayBounds == null
+                || arrayItemsSeen <= arrayBounds.getMaxItems();
     }
 
     /** Marks the next array value as the beginning of a new element. */
@@ -134,10 +137,8 @@ class ValidationStackContents<L> {
 
     /** Checks the lower cardinality bound when this array closes. */
     public boolean satisfiesMinItems() {
-        final ArrayValidationConstraints.Bounds bounds =
-                arrayConstraints == null ? null : arrayConstraints.forPath(path);
-        return !isArrayFrame() || bounds == null
-                || arrayItemsSeen >= bounds.getMinItems();
+        return !isArrayFrame() || arrayBounds == null
+                || arrayItemsSeen >= arrayBounds.getMinItems();
     }
 
     public int getArrayItemsSeen() {

@@ -1,5 +1,6 @@
 package be.ac.umons.jsonvalidation;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -20,6 +21,7 @@ public final class ArrayValidationConstraints {
 
     private final Bounds defaultBounds;
     private final Map<String, Bounds> pathBounds;
+    private final List<CompiledPathBounds> wildcardPathBounds;
 
     /**
      * Applies the same bounds to every array.
@@ -54,6 +56,29 @@ public final class ArrayValidationConstraints {
         this.defaultBounds = defaultBounds;
         this.pathBounds = Collections.unmodifiableMap(
                 new LinkedHashMap<>(pathBounds));
+
+        final List<CompiledPathBounds> compiled = new ArrayList<>();
+
+        for (Map.Entry<String, Bounds> entry : this.pathBounds.entrySet()) {
+            final String[] segments = entry.getKey().split("/", -1);
+            int specificity = 0;
+            boolean hasWildcard = false;
+
+            for (String segment : segments) {
+                if ("*".equals(segment)) {
+                    hasWildcard = true;
+                } else {
+                    specificity++;
+                }
+            }
+
+            if (hasWildcard) {
+                compiled.add(new CompiledPathBounds(
+                        segments, entry.getValue(), specificity));
+            }
+        }
+
+        this.wildcardPathBounds = Collections.unmodifiableList(compiled);
     }
 
     /**
@@ -63,26 +88,25 @@ public final class ArrayValidationConstraints {
      * 3. Default bounds, if configured.
      */
     public Bounds forPath(final String path) {
-
         final Bounds exact = pathBounds.get(path);
 
         if (exact != null) {
             return exact;
         }
 
+        if (wildcardPathBounds.isEmpty()) {
+            return defaultBounds;
+        }
+
+        final String[] pathParts = path.split("/", -1);
         Bounds bestMatch = null;
         int bestSpecificity = -1;
 
-        for (Map.Entry<String, Bounds> entry : pathBounds.entrySet()) {
-            final String pattern = entry.getKey();
-
-            if (matches(pattern, path)) {
-                final int specificity = getSpecificity(pattern);
-
-                if (specificity > bestSpecificity) {
-                    bestSpecificity = specificity;
-                    bestMatch = entry.getValue();
-                }
+        for (CompiledPathBounds candidate : wildcardPathBounds) {
+            if (matches(candidate.segments, pathParts)
+                    && candidate.specificity > bestSpecificity) {
+                bestSpecificity = candidate.specificity;
+                bestMatch = candidate.bounds;
             }
         }
 
@@ -90,11 +114,8 @@ public final class ArrayValidationConstraints {
     }
 
     private static boolean matches(
-            final String pattern,
-            final String path) {
-
-        final String[] patternParts = pattern.split("/", -1);
-        final String[] pathParts = path.split("/", -1);
+            final String[] patternParts,
+            final String[] pathParts) {
 
         if (patternParts.length != pathParts.length) {
             return false;
@@ -110,17 +131,19 @@ public final class ArrayValidationConstraints {
         return true;
     }
 
-    private static int getSpecificity(final String pattern) {
+    private static final class CompiledPathBounds {
+        private final String[] segments;
+        private final Bounds bounds;
+        private final int specificity;
 
-        int specificity = 0;
-
-        for (String part : pattern.split("/", -1)) {
-            if (!"*".equals(part)) {
-                specificity++;
-            }
+        private CompiledPathBounds(
+                final String[] segments,
+                final Bounds bounds,
+                final int specificity) {
+            this.segments = segments;
+            this.bounds = bounds;
+            this.specificity = specificity;
         }
-
-        return specificity;
     }
 
     /**
