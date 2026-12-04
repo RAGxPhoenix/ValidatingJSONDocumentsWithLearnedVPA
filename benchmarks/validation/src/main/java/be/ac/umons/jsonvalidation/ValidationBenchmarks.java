@@ -36,7 +36,7 @@ import org.json.JSONObject;
 import org.json.JSONTokener;
 
 import com.google.common.base.Stopwatch;
-import com.google.common.testing.GcFinalization;
+
 
 import be.ac.umons.jsonschematools.JSONSchema;
 import be.ac.umons.jsonschematools.JSONSchemaException;
@@ -104,54 +104,72 @@ public class ValidationBenchmarks {
     }
 
     private List<String> getValidationHeader() {
-        // @formatter:off
-        return Arrays.asList(
-            "Document ID",
-            "Length document",
-            "Depth document",
-            "Automaton time (ms)",
-            "Automaton memory",
-            "Automaton output",
-            "Paths max time",
-            "Paths total time",
-            "Paths number",
-            "Successor object max time",
-            "Successor object total time",
-            "Successor object number",
-            "Successor array max time",
-            "Successor array total time",
-            "Successor array number",
-            "Validator time (ms)",
-            "Validator memory",
-            "Validator output",
-            "Cache hits",
-            "Cache misses",
-            "Cache evictions",
-            "Cache size after document"
-        );
-        // @formatter:on
-    }
+    return Arrays.asList(
+        "Document ID",
+        "Length document",
+        "Depth document",
+        "VPA validation time (ns)",
+        "Automaton memory",
+        "Automaton output",
+        "VPA word conversion time (ns)",
+        "B1 total validation time (ns)",
+        "Paths max time",
+        "Paths total time",
+        "Paths number",
+        "Successor object max time",
+        "Successor object total time",
+        "Successor object number",
+        "Successor array max time",
+        "Successor array total time",
+        "Successor array number",
+        "Classical validator time (ns)",
+        "Classical pipeline total time (ns)",
+        "Validator memory",
+        "Validator output",
+        "Cache hits",
+        "Cache misses",
+        "Cache evictions",
+        "Cache size after document"
+    );
+}
 
     public void runBenchmarks() throws JSONException, IOException, JSONSchemaException {
-        for (int experimentId = 0; experimentId < nExperiments; experimentId++) {
-            LOGGER.info((experimentId + 1) + " / " + nExperiments);
 
-            ValidationByAutomaton<Location> automaton = constructAutomaton(vpa);
-            if (automaton == null) {
-                return;
+    for (int experimentId = 0; experimentId < nExperiments; experimentId++) {
+
+        LOGGER.info((experimentId + 1) + " / " + nExperiments);
+
+        ValidationByAutomaton<Location> automaton = constructAutomaton(vpa);
+
+        if (automaton == null) {
+            return;
+        }
+
+        File[] listFiles = pathToDocuments.toFile().listFiles(
+                file -> file.isFile() && file.getName().endsWith(".json"));
+
+        if (listFiles == null) {
+            throw new IOException("Could not read document directory: " + pathToDocuments);
+        }
+
+        Arrays.sort(listFiles,
+                (first, second) -> first.getName().compareTo(second.getName()));
+
+        for (int i = 0; i < listFiles.length; i++) {
+
+            LOGGER.info("File " + (i + 1) + " / " + listFiles.length);
+
+            final File file = listFiles[i];
+            final JSONObject document;
+
+            try (FileReader reader = new FileReader(file)) {
+                document = new JSONObject(new JSONTokener(reader));
             }
 
-            File[] listFiles = pathToDocuments.toFile().listFiles();
-            for (int i = 0; i < listFiles.length; i++) {
-                LOGGER.info("File " + (i + 1) + " / " + listFiles.length);
-                final File file = listFiles[i];
-                if (file.isFile()) {
-                    final JSONObject document = new JSONObject(new JSONTokener(new FileReader(file)));
-                    runExperiment(automaton, schema, document, file.getName());
-                }
-            }
+            runExperiment(automaton, schema, document, file.getName());
         }
     }
+}
 
     private ValidationByAutomaton<Location> constructAutomaton(DefaultOneSEVPA<JSONSymbol> vpa) throws IOException {
         System.gc();
@@ -218,97 +236,135 @@ public class ValidationBenchmarks {
         }
     }
 
-    private void runExperiment(final ValidationByAutomaton<Location> automaton,
-            final JSONSchema schema, final JSONObject document, final String documentName)
-            throws IOException, JSONSchemaException {
-        final Word<JSONSymbol> word = WordConversion.fromJSONDocumentToJSONSymbolWord(document, false, new Random());
-        assert word.length() != 0;
+    private void runExperiment(
+        final ValidationByAutomaton<Location> automaton,
+        final JSONSchema schema,
+        final JSONObject document,
+        final String documentName)
+        throws IOException, JSONSchemaException {
 
-        // B1: snapshot counters before this document's two automaton passes.
-        final long cacheHitsBefore = automaton.getSearchCacheHits();
-        final long cacheMissesBefore = automaton.getSearchCacheMisses();
-        final long cacheEvictionsBefore = automaton.getSearchCacheEvictions();
+    // Convert the abstract JSON document into a VPA input word.
+    final long wordConversionStartNanos = System.nanoTime();
 
-        // First, we measure the memory
-        automaton.resetTimeAndNumber();
-        LOGGER.info("Starting own validator for memory");
-        GcFinalization.awaitFullGc();
-        Pair<Boolean, Long> automatonResult = runValidationByAutomaton(automaton, word, true);
-        final boolean automatonOutput = automatonResult.getFirst();
-        final long automatonMemory = automatonResult.getSecond();
+    final Word<JSONSymbol> word =
+            WordConversion.fromJSONDocumentToJSONSymbolWord(
+                    document, false, new Random());
 
-        GcFinalization.awaitFullGc();
-        boolean validatorOutput;
-        boolean validatorError;
-        ClassicalValidator validator = new ClassicalValidator(true);
-        LOGGER.info("Starting classical validator for memory");
-        try {
-            validatorOutput = validator.validate(schema, document);
-            validatorError = false;
-        } catch (JSONSchemaException e) {
-            validatorOutput = false;
-            validatorError = true;
-        }
-        final long validatorMemory = validator.getMaxMemoryUsed();
+    final long wordConversionTimeNanos =
+            System.nanoTime() - wordConversionStartNanos;
 
-        // Second, we measure the time
-        LOGGER.info("Starting own validator for time");
-        final Stopwatch watch = Stopwatch.createStarted();
-        automatonResult = runValidationByAutomaton(automaton, word, false);
-        final long automatonTime = watch.stop().elapsed().toMillis();
-        assert automatonResult.getFirst() == automatonOutput;
+    assert word.length() != 0;
 
-        validator = new ClassicalValidator(false);
-        LOGGER.info("Starting classical validator for time");
-        watch.reset().start();
-        try {
-            validator.validate(schema, document);
-            assert !validatorError;
-        } catch (JSONSchemaException e) {
-            assert validatorError;
-        }
-        final long validatorTime = watch.stop().elapsed().toMillis();
+    // Time-only experiment: no memory profiling or forced GC.
+    automaton.resetTimeAndNumber();
 
-        final List<Object> statistics = new ArrayList<>(nValidationColumns);
+    // Snapshot cache counters immediately before the timed VPA pass.
+    final long cacheHitsBefore = automaton.getSearchCacheHits();
+    final long cacheMissesBefore = automaton.getSearchCacheMisses();
+    final long cacheEvictionsBefore = automaton.getSearchCacheEvictions();
 
-        statistics.add(documentName);
+    LOGGER.info("Starting own validator for time");
 
-        statistics.add(word.length());
-        statistics.add(depthDocument(word));
+    final long automatonStartNanos = System.nanoTime();
 
-        statistics.add(automatonTime);
-        statistics.add(automatonMemory);
-        statistics.add(automatonOutput);
+    final Pair<Boolean, Long> automatonResult =
+            runValidationByAutomaton(automaton, word, false);
 
-        statistics.add(automaton.getMaximalTimePathsKeyGraph());
-        statistics.add(automaton.getTotalTimePathsKeyGraph());
-        statistics.add(automaton.getNumberOfTimesPathsKeyGraphComputed());
+    final long automatonTimeNanos =
+            System.nanoTime() - automatonStartNanos;
 
-        statistics.add(automaton.getMaximalTimeSuccessorObject());
-        statistics.add(automaton.getTotalTimeSuccessorObject());
-        statistics.add(automaton.getNumberOfTimesSuccessorObject());
+    final boolean automatonOutput = automatonResult.getFirst();
 
-        statistics.add(automaton.getMaximalTimeSuccessorArray());
-        statistics.add(automaton.getTotalTimeSuccessorArray());
-        statistics.add(automaton.getNumberOfTimesSuccessorArray());
+    // Memory profiling is disabled.
+    final long automatonMemory = -1L;
 
-        statistics.add(validatorTime);
-        statistics.add(validatorMemory);
-        if (validatorError) {
-            statistics.add("Error");
-        } else {
-            statistics.add(validatorOutput);
-        }
+    // Classical structural validation.
+    final ClassicalValidator validator =
+            new ClassicalValidator(false);
 
-        // B1: record cache activity across both automaton passes for this document.
-        statistics.add(automaton.getSearchCacheHits() - cacheHitsBefore);
-        statistics.add(automaton.getSearchCacheMisses() - cacheMissesBefore);
-        statistics.add(automaton.getSearchCacheEvictions() - cacheEvictionsBefore);
-        statistics.add(automaton.getSearchCacheSize());
+    LOGGER.info("Starting classical validator for time");
 
-        validationCSVPrinter.printRecord(statistics);
-        validationCSVPrinter.flush();
+    boolean validatorOutput;
+    boolean validatorError;
+
+    final long validatorStartNanos = System.nanoTime();
+
+    try {
+        validatorOutput = validator.validate(schema, document);
+        validatorError = false;
+
+    } catch (JSONSchemaException e) {
+        validatorOutput = false;
+        validatorError = true;
     }
+
+    final long validatorTimeNanos =
+            System.nanoTime() - validatorStartNanos;
+
+    final long validatorMemory = -1L;
+
+    // B1 total includes word conversion and VPA validation.
+    final long b1TotalTimeNanos =
+            wordConversionTimeNanos + automatonTimeNanos;
+
+    // Input is already abstract.
+    final long classicalPipelineTimeNanos =
+            validatorTimeNanos;
+
+    // Cache activity from the timed VPA pass only.
+    final long cacheHits =
+            automaton.getSearchCacheHits() - cacheHitsBefore;
+
+    final long cacheMisses =
+            automaton.getSearchCacheMisses() - cacheMissesBefore;
+
+    final long cacheEvictions =
+            automaton.getSearchCacheEvictions() - cacheEvictionsBefore;
+
+    final int cacheSize =
+            automaton.getSearchCacheSize();
+
+    // Record results.
+    final List<Object> statistics =
+            new ArrayList<>(nValidationColumns);
+
+    statistics.add(documentName);
+    statistics.add(word.length());
+    statistics.add(depthDocument(word));
+
+    statistics.add(automatonTimeNanos);
+    statistics.add(automatonMemory);
+    statistics.add(automatonOutput);
+
+    statistics.add(wordConversionTimeNanos);
+    statistics.add(b1TotalTimeNanos);
+
+    statistics.add(automaton.getMaximalTimePathsKeyGraph());
+    statistics.add(automaton.getTotalTimePathsKeyGraph());
+    statistics.add(automaton.getNumberOfTimesPathsKeyGraphComputed());
+
+    statistics.add(automaton.getMaximalTimeSuccessorObject());
+    statistics.add(automaton.getTotalTimeSuccessorObject());
+    statistics.add(automaton.getNumberOfTimesSuccessorObject());
+
+    statistics.add(automaton.getMaximalTimeSuccessorArray());
+    statistics.add(automaton.getTotalTimeSuccessorArray());
+    statistics.add(automaton.getNumberOfTimesSuccessorArray());
+
+    statistics.add(validatorTimeNanos);
+    statistics.add(classicalPipelineTimeNanos);
+    statistics.add(validatorMemory);
+
+    statistics.add(validatorError ? "Error" : validatorOutput);
+
+    statistics.add(cacheHits);
+    statistics.add(cacheMisses);
+    statistics.add(cacheEvictions);
+    statistics.add(cacheSize);
+
+    validationCSVPrinter.printRecord(statistics);
+    validationCSVPrinter.flush();
+}
 
     private Pair<Boolean, Long> runValidationByAutomaton(final ValidationByAutomaton<Location> automaton,
             final Word<JSONSymbol> word, boolean measureMemory) {
