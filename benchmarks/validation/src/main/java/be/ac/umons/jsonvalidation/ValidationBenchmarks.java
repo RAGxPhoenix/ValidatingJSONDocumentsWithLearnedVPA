@@ -114,7 +114,8 @@ public class ValidationBenchmarks {
         "Automaton memory",
         "Automaton output",
 
-        "Input abstraction and conversion time (ns)",
+        "Input abstraction time (ns)",
+    "VPA word conversion time (ns)",
         "VPA validation time (ns)",
         "Scalar validation time (ns)",
         "B3 total validation time (ns)",
@@ -263,91 +264,68 @@ public class ValidationBenchmarks {
      * The abstract copy is used for the learned VPA.
      */
 
-    final long preparationStartNanos = System.nanoTime();
+    // B3: abstract the original concrete JSON document.
+final long abstractionStartNanos = System.nanoTime();
 
-    final JSONObject abstractDocument =
-            StudentDocumentAbstraction.toAbstractDocument(document);
+final JSONObject abstractDocument =
+        StudentDocumentAbstraction.toAbstractDocument(document);
 
-    final Word<JSONSymbol> word =
-            WordConversion.fromJSONDocumentToJSONSymbolWord(
-                    abstractDocument, false, new Random());
+final long abstractionTimeNanos =
+        System.nanoTime() - abstractionStartNanos;
 
-    final long preparationTimeNanos =
-            System.nanoTime() - preparationStartNanos;
+// Convert the abstract document into the VPA input word.
+final long wordConversionStartNanos = System.nanoTime();
+
+final Word<JSONSymbol> word =
+        WordConversion.fromJSONDocumentToJSONSymbolWord(
+                abstractDocument, false, new Random());
+
+final long wordConversionTimeNanos =
+        System.nanoTime() - wordConversionStartNanos;
+
+// Total preparation needed by B3.
+final long b3PreparationTimeNanos =
+        abstractionTimeNanos + wordConversionTimeNanos;
 
     assert word.length() != 0;
 
 
-    /*
-     * STEP 2:
-     * Measure structural VPA memory.
-     */
+/*
+ * TIME-ONLY BENCHMARK MODE
+ *
+ * Memory profiling is disabled because repeated forced GC
+ * distorts the execution-time measurements.
+ */
 
-    automaton.resetTimeAndNumber();
+automaton.resetTimeAndNumber();
 
-    LOGGER.info("Starting own validator for memory");
+final long automatonMemory = -1L;
+final long validatorMemory = -1L;
 
-    GcFinalization.awaitFullGc();
-
-    Pair<Boolean, Long> automatonResult =
-            runValidationByAutomaton(automaton, word, true);
-
-    final boolean automatonOutput = automatonResult.getFirst();
-
-    final long automatonMemory = automatonResult.getSecond();
+boolean validatorOutput;
+boolean validatorError;
 
 
     /*
-     * STEP 3:
-     * Measure the existing classical structural validator.
-     *
-     * This uses the original concrete JSON document and
-     * the structural JSON Schema.
-     */
+ * STEP 4:
+ * Measure VPA structural validation time.
+ */
 
-    GcFinalization.awaitFullGc();
+LOGGER.info("Starting own validator for time");
 
-    boolean validatorOutput;
-    boolean validatorError;
+final long automatonStartNanos = System.nanoTime();
 
-    ClassicalValidator validator = new ClassicalValidator(true);
+final Pair<Boolean, Long> automatonResult =
+        runValidationByAutomaton(automaton, word, false);
 
-    LOGGER.info("Starting classical validator for memory");
+final long automatonTimeNanos =
+        System.nanoTime() - automatonStartNanos;
 
-    try {
-        validatorOutput = validator.validate(schema, abstractDocument);
-        validatorError = false;
+final long automatonTime =
+        automatonTimeNanos / 1_000_000L;
 
-    } catch (JSONSchemaException e) {
-        validatorOutput = false;
-        validatorError = true;
-    }
-
-    final long validatorMemory = validator.getMaxMemoryUsed();
-
-
-    /*
-     * STEP 4:
-     * Measure VPA structural validation time.
-     */
-
-    LOGGER.info("Starting own validator for time");
-
-    final Stopwatch watch = Stopwatch.createStarted();
-
-    final long automatonStartNanos = System.nanoTime();
-
-    automatonResult =
-            runValidationByAutomaton(automaton, word, false);
-
-    final long automatonTimeNanos =
-            System.nanoTime() - automatonStartNanos;
-
-    final long automatonTime =
-            watch.stop().elapsed().toMillis();
-
-    // Ensure the memory and time executions agree.
-    assert automatonResult.getFirst() == automatonOutput;
+final boolean automatonOutput =
+        automatonResult.getFirst();
 
 
     /*
@@ -378,41 +356,36 @@ public class ValidationBenchmarks {
             automatonOutput && scalarOutput;
 
     final long b3TotalTimeNanos =
-            preparationTimeNanos
-            + automatonTimeNanos
-            + scalarTimeNanos;
+        b3PreparationTimeNanos
+        + automatonTimeNanos
+        + scalarTimeNanos;
 
-
-    /*
-     * STEP 7:
-     * Measure the original classical structural validator time.
-     */
 
     /*
  * STEP 7:
- * Measure the original classical structural validator time.
+ * Measure classical structural validation time.
  */
 
-validator = new ClassicalValidator(false);
+ClassicalValidator validator = new ClassicalValidator(false);
 
 LOGGER.info("Starting classical validator for time");
 
 final long validatorStartNanos = System.nanoTime();
 
 try {
-    validator.validate(schema, abstractDocument);
-
-    assert !validatorError;
+    validatorOutput = validator.validate(schema, abstractDocument);
+    validatorError = false;
 
 } catch (JSONSchemaException e) {
-    assert validatorError;
+    validatorOutput = false;
+    validatorError = true;
 }
 
 final long validatorTimeNanos =
         System.nanoTime() - validatorStartNanos;
 
 final long classicalPipelineTimeNanos =
-        preparationTimeNanos + validatorTimeNanos;
+        abstractionTimeNanos + validatorTimeNanos;
 
     /*
      * STEP 8:
@@ -433,10 +406,12 @@ final long classicalPipelineTimeNanos =
     statistics.add(automatonOutput);
 
     // B3 measurements.
-    statistics.add(preparationTimeNanos);
-    statistics.add(automatonTimeNanos);
-    statistics.add(scalarTimeNanos);
-    statistics.add(b3TotalTimeNanos);
+    // B3 measurements.
+statistics.add(abstractionTimeNanos);
+statistics.add(wordConversionTimeNanos);
+statistics.add(automatonTimeNanos);
+statistics.add(scalarTimeNanos);
+statistics.add(b3TotalTimeNanos);
 
     statistics.add(scalarOutput);
     statistics.add(b3Output);
