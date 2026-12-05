@@ -46,25 +46,14 @@ class ValidationStackContents<L> {
     private JSONSymbol currentKey = null;
     private @Nullable final ValidationStackContents<L> rest;
 
-    // B4: independent runtime state for each array frame.
-    // Resolve cardinality bounds once when an array frame is created.
-    private final ArrayValidationConstraints.Bounds arrayBounds;
-    private final String path;
-    private int arrayItemsSeen = 0;
-    private boolean expectingArrayElement;
 
-    private ValidationStackContents(final Set<PairSourceToReached<L>> sourceToReachedLocations,
-            final JSONSymbol symbol, final @Nullable ValidationStackContents<L> rest,
-            final ArrayValidationConstraints arrayConstraints, final String path) {
+    ValidationStackContents(
+            final Set<PairSourceToReached<L>> sourceToReachedLocations,
+            final JSONSymbol symbol,
+            final @Nullable ValidationStackContents<L> rest) {
         this.sourceToReachedLocationsBeforeCall = sourceToReachedLocations;
         this.callSymbol = symbol;
         this.rest = rest;
-        this.path = path;
-        this.arrayBounds =
-                symbol.equals(JSONSymbol.openingBracketSymbol)
-                        && arrayConstraints != null
-                        ? arrayConstraints.forPath(path) : null;
-        this.expectingArrayElement = symbol.equals(JSONSymbol.openingBracketSymbol);
     }
 
     public boolean addKey(JSONSymbol key) {
@@ -104,91 +93,67 @@ class ValidationStackContents<L> {
         return currentKey;
     }
 
-    // B4: identify array frames without changing object-frame behavior.
     public boolean isArrayFrame() {
         return callSymbol.equals(JSONSymbol.openingBracketSymbol);
     }
 
-    /**
-     * Records the beginning of one direct element of this array.
-     * Nested objects and arrays count as one element each.
-     */
+    // Lightweight stack: no array cardinality bookkeeping.
     public boolean startArrayElement() {
-        if (!isArrayFrame()) {
-            return true;
-        }
-        if (!expectingArrayElement) {
-            return false;
-        }
-
-        arrayItemsSeen++;
-        expectingArrayElement = false;
-
-        return arrayBounds == null
-                || arrayItemsSeen <= arrayBounds.getMaxItems();
+        return true;
     }
 
-    /** Marks the next array value as the beginning of a new element. */
     public void markArrayComma() {
-        if (isArrayFrame()) {
-            expectingArrayElement = true;
-        }
+        // No cardinality state in the ordinary stack.
     }
 
-    /** Checks the lower cardinality bound when this array closes. */
     public boolean satisfiesMinItems() {
-        return !isArrayFrame() || arrayBounds == null
-                || arrayItemsSeen >= arrayBounds.getMinItems();
+        return true;
     }
 
     public int getArrayItemsSeen() {
-        return arrayItemsSeen;
+        return 0;
     }
 
-    /**
-     * Returns the JSON Pointer path of the next value in this container.
-     */
     public String getPathForNextValue() {
-        if (callSymbol.equals(JSONSymbol.openingCurlyBraceSymbol)) {
-            if (currentKey == null) {
-                return path;
-            }
-
-            final String token = currentKey.toString();
-            final String key = token.startsWith("\"") && token.endsWith("\":")
-                    && token.length() >= 3
-                    ? token.substring(1, token.length() - 2) : token;
-
-            return path + "/" + key.replace("~", "~0").replace("/", "~1");
-        }
-
-        if (isArrayFrame()) {
-            return path + "/" + Math.max(0, arrayItemsSeen - 1);
-        }
-
-        return path;
+        return "";
     }
-
 
     public @Nullable ValidationStackContents<L> pop() {
         return rest;
     }
 
-    public static <L> ValidationStackContents<L> push(final Set<PairSourceToReached<L>> sourceToReachedLocations,
-            final JSONSymbol symbol, final ValidationStackContents<L> rest) {
-        return push(sourceToReachedLocations, symbol, rest, null, "");
-    }
-
-    public static <L> ValidationStackContents<L> push(final Set<PairSourceToReached<L>> sourceToReachedLocations,
-            final JSONSymbol symbol, final ValidationStackContents<L> rest,
-            final ArrayValidationConstraints arrayConstraints) {
-        return push(sourceToReachedLocations, symbol, rest, arrayConstraints, "");
-    }
-
-    public static <L> ValidationStackContents<L> push(final Set<PairSourceToReached<L>> sourceToReachedLocations,
-            final JSONSymbol symbol, final ValidationStackContents<L> rest,
-            final ArrayValidationConstraints arrayConstraints, final String path) {
+    public static <L> ValidationStackContents<L> push(
+            final Set<PairSourceToReached<L>> sourceToReachedLocations,
+            final JSONSymbol symbol,
+            final ValidationStackContents<L> rest) {
         return new ValidationStackContents<>(
-                sourceToReachedLocations, symbol, rest, arrayConstraints, path);
+                sourceToReachedLocations, symbol, rest);
     }
+
+    public static <L> ValidationStackContents<L> push(
+            final Set<PairSourceToReached<L>> sourceToReachedLocations,
+            final JSONSymbol symbol,
+            final ValidationStackContents<L> rest,
+            final ArrayValidationConstraints arrayConstraints) {
+        return push(sourceToReachedLocations, symbol, rest,
+                arrayConstraints, "");
+    }
+
+    public static <L> ValidationStackContents<L> push(
+            final Set<PairSourceToReached<L>> sourceToReachedLocations,
+            final JSONSymbol symbol,
+            final ValidationStackContents<L> rest,
+            final ArrayValidationConstraints arrayConstraints,
+            final String path) {
+
+        if (arrayConstraints == null || !arrayConstraints.hasConstraints()) {
+            return new ValidationStackContents<>(
+                    sourceToReachedLocations, symbol, rest);
+        }
+
+        return new ArrayAwareValidationStackContents<>(
+                sourceToReachedLocations, symbol, rest,
+                arrayConstraints, path);
+    }
+
 }

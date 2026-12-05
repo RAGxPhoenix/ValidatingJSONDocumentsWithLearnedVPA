@@ -73,6 +73,7 @@ public class ValidationByAutomaton<L> {
 
     // B4: optional cardinality bounds applied to arrays.
     private final ArrayValidationConstraints arrayConstraints;
+    private final boolean hasArrayConstraints;
 
     public ValidationByAutomaton(final OneSEVPA<L, JSONSymbol> automaton) {
         this(automaton, KeyGraph.graphFor(automaton, false), null);
@@ -96,6 +97,8 @@ public class ValidationByAutomaton<L> {
         this.automaton = automaton;
         this.alphabet = automaton.getInputAlphabet();
         this.arrayConstraints = arrayConstraints;
+        this.hasArrayConstraints =
+                arrayConstraints != null && arrayConstraints.hasConstraints();
     }
 
     public ValidationState<L> getInitialState() {
@@ -217,7 +220,7 @@ public class ValidationByAutomaton<L> {
             return null;
         }
 
-        if (arrayConstraints != null && state.getStack() != null
+        if (hasArrayConstraints && state.getStack() != null
                 && state.getStack().isArrayFrame()
                 && !currentSymbol.equals(JSONSymbol.commaSymbol)
                 && !currentSymbol.equals(JSONSymbol.closingBracketSymbol)
@@ -241,7 +244,8 @@ public class ValidationByAutomaton<L> {
 
     private ValidationState<L> getInternalSuccessor(ValidationState<L> state, JSONSymbol currentIntSymbol,
             JSONSymbol nextSymbol) {
-        if (currentIntSymbol.equals(JSONSymbol.commaSymbol)
+        if (hasArrayConstraints
+                && currentIntSymbol.equals(JSONSymbol.commaSymbol)
                 && state.getStack() != null && state.getStack().isArrayFrame()) {
             state.getStack().markArrayComma();
         }
@@ -288,12 +292,12 @@ public class ValidationByAutomaton<L> {
             JSONSymbol nextSymbol) {
         final Set<PairSourceToReached<L>> sourceToReachedLocations = state.getSourceToReachedLocations();
         final ValidationStackContents<L> currentStack = state.getStack();
+        // Every container frame must carry path state when constraints exist.
         final ArrayValidationConstraints frameConstraints =
-                currentCallSymbol.equals(JSONSymbol.openingBracketSymbol)
-                        ? arrayConstraints : null;
+                hasArrayConstraints ? arrayConstraints : null;
 
         // The parent frame identifies the path of the value being opened.
-        final String childPath = currentStack == null
+        final String childPath = !hasArrayConstraints || currentStack == null
                 ? "" : currentStack.getPathForNextValue();
 
         final ValidationStackContents<L> newStack = ValidationStackContents
@@ -325,7 +329,8 @@ public class ValidationByAutomaton<L> {
             return null;
         }
 
-        if (retSymbol.equals(JSONSymbol.closingBracketSymbol)
+        if (hasArrayConstraints
+                && retSymbol.equals(JSONSymbol.closingBracketSymbol)
                 && currentStack.isArrayFrame()
                 && !currentStack.satisfiesMinItems()) {
             return null;

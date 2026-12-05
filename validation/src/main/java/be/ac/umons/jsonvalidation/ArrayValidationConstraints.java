@@ -227,6 +227,10 @@ public final class ArrayValidationConstraints {
         }
     }
 
+    public boolean hasConstraints() {
+        return defaultBounds != null || !pathBounds.isEmpty();
+    }
+
     public int getMinItems() {
         return defaultBounds == null ? 0 : defaultBounds.getMinItems();
     }
