@@ -141,14 +141,27 @@ public class ValidationBenchmarks {
                 return;
             }
 
-            File[] listFiles = pathToDocuments.toFile().listFiles();
+            File[] listFiles = pathToDocuments.toFile().listFiles(
+                    file -> file.isFile() && file.getName().endsWith(".json"));
+
+            if (listFiles == null) {
+                throw new IOException("Could not read document directory: " + pathToDocuments);
+            }
+
+            Arrays.sort(listFiles,
+                    (first, second) -> first.getName().compareTo(second.getName()));
+
             for (int i = 0; i < listFiles.length; i++) {
                 LOGGER.info("File " + (i + 1) + " / " + listFiles.length);
+
                 final File file = listFiles[i];
-                if (file.isFile()) {
-                    final JSONObject document = new JSONObject(new JSONTokener(new FileReader(file)));
-                    runExperiment(automaton, schema, document, file.getName());
+                final JSONObject document;
+
+                try (FileReader reader = new FileReader(file)) {
+                    document = new JSONObject(new JSONTokener(reader));
                 }
+
+                runExperiment(automaton, schema, document, file.getName());
             }
         }
     }
